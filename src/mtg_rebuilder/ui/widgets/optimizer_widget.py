@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
 from mtg_rebuilder.database import get_session
 from mtg_rebuilder.i18n import Translator
 from mtg_rebuilder.models.enums import DeckStatus
-from mtg_rebuilder.repositories import CopyRepository
+from mtg_rebuilder.repositories import CardRepository, CopyRepository
 from mtg_rebuilder.services import DeckService, InventoryService, OptimizationService
 from mtg_rebuilder.services.optimization_service import (
     AssemblyPlan,
@@ -47,6 +47,13 @@ from mtg_rebuilder.services.viable_plans_cache import (
     co_occurring_deck_ids,
     compare_fingerprints,
     filter_plans_containing,
+)
+from mtg_rebuilder.ui.assembly_grouping import (
+    TYPE_LABEL_KEYS,
+    AssemblyCardFace,
+    CardBucket,
+    CardLeaf,
+    group_card_lines,
 )
 from mtg_rebuilder.ui.combo import (
     SEARCHABLE_COMBO_CONTENTS_LENGTH,
@@ -178,6 +185,7 @@ class OptimizerWidget(QWidget):
         self._plans: list[AssemblyPlan] = []
         self._chosen_solutions: dict[int, frozenset[str]] = {}
         self._current_plan: AssemblyPlan | None = None
+        self._card_faces: dict[str, AssemblyCardFace] = {}
         self._selection_committed = False
         self._recomputing_queue = False
         self._needs_reload = False
@@ -235,6 +243,10 @@ class OptimizerWidget(QWidget):
         self._remove_button.setText(self._translator.t("optimize.queue.remove"))
         self._confirm_button.setText(self._translator.t("optimize.confirm"))
         self._cancel_button.setText(self._translator.t("optimize.cancel"))
+        self._group_label.setText(self._translator.t("optimize.group.by"))
+        self._group_color.setText(self._translator.t("optimize.group.color"))
+        self._group_cost.setText(self._translator.t("optimize.group.cost"))
+        self._group_type.setText(self._translator.t("optimize.group.type"))
         line_edit = self._deck_combo.lineEdit()
         if line_edit is not None:
             line_edit.setPlaceholderText(
@@ -1094,14 +1106,41 @@ class OptimizerWidget(QWidget):
         self._summary.setMinimumHeight(48)
         layout.addWidget(self._summary)
 
+        group_row = QHBoxLayout()
+        self._group_label = QLabel(self._translator.t("optimize.group.by"))
+        self._group_color = QCheckBox(self._translator.t("optimize.group.color"))
+        self._group_cost = QCheckBox(self._translator.t("optimize.group.cost"))
+        self._group_type = QCheckBox(self._translator.t("optimize.group.type"))
+        for box in (self._group_color, self._group_cost, self._group_type):
+            box.toggled.connect(self._on_group_option_toggled)
+        group_row.addWidget(self._group_label)
+        group_row.addWidget(self._group_color)
+        group_row.addWidget(self._group_cost)
+        group_row.addWidget(self._group_type)
+        group_row.addStretch(1)
+        layout.addLayout(group_row)
+
+        plan_columns = QHBoxLayout()
+        plan_columns.setContentsMargins(0, 0, 0, 0)
+
         self._inventory_group = QGroupBox()
+        self._inventory_group.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Expanding,
+        )
         inventory_layout = QVBoxLayout(self._inventory_group)
         self._inventory_list = QListWidget()
-        self._inventory_list.setMaximumHeight(160)
+        self._inventory_list.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Expanding,
+        )
         inventory_layout.addWidget(self._inventory_list)
-        layout.addWidget(self._inventory_group)
 
         self._solution_group = QGroupBox()
+        self._solution_group.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Expanding,
+        )
         solution_layout = QVBoxLayout(self._solution_group)
         self._solution_combo = QComboBox()
         configure_data_combo(
@@ -1130,7 +1169,9 @@ class OptimizerWidget(QWidget):
         buttons.addWidget(self._confirm_button)
         buttons.addWidget(self._cancel_button)
         solution_layout.addLayout(buttons)
-        layout.addWidget(self._solution_group, stretch=1)
+        plan_columns.addWidget(self._inventory_group, stretch=1)
+        plan_columns.addWidget(self._solution_group, stretch=1)
+        layout.addLayout(plan_columns, stretch=1)
         self._set_plan_actions_visible(False)
         self._step_solution_combos: dict[int, QComboBox] = {}
 
@@ -1212,6 +1253,150 @@ class OptimizerWidget(QWidget):
     def _card_qty_label(self, plan: AssemblyPlan, card_id: str, qty: int) -> str:
         name = plan.card_names.get(card_id, card_id)
         return self._translator.t("optimize.card_qty").format(name=name, qty=qty)
+
+    def _on_group_option_toggled(self, _checked: bool) -> None:
+        if self._plans:
+            self._refresh_plan_display()
+
+    def _assembly_group_keys(self) -> tuple[str, ...]:
+        keys: list[str] = []
+        if self._group_color.isChecked():
+            keys.append("color")
+        if self._group_cost.isChecked():
+            keys.append("cost")
+        if self._group_type.isChecked():
+            keys.append("type")
+        return tuple(keys)
+
+    def _load_card_faces(self) -> None:
+        ids: set[str] = set()
+        for plan in self._plans:
+            ids.update(plan.card_names)
+            ids.update(plan.free_inventory_used)
+            ids.update(plan.still_missing)
+            for supply in plan.deck_supplies.values():
+                ids.update(supply)
+        if not ids:
+            self._card_faces = {}
+            return
+        with get_session() as session:
+            cards = CardRepository(session).list_by_oracle_ids(ids)
+            self._card_faces = {
+                card.oracle_id: AssemblyCardFace(
+                    color_identity=card.color_identity,
+                    cmc=card.cmc,
+                    type_line=card.type_line,
+                )
+                for card in cards
+            }
+
+    def _add_tree_row(
+        self, parent: QTreeWidget | QTreeWidgetItem, text: str
+    ) -> QTreeWidgetItem:
+        item = QTreeWidgetItem([text])
+        if isinstance(parent, QTreeWidget):
+            parent.addTopLevelItem(item)
+        else:
+            parent.addChild(item)
+        return item
+
+    def _group_bucket_label(self, node: CardBucket) -> str:
+        if node.key == "color":
+            return self._translator.t(f"optimize.group.color.{node.bucket}")
+        if node.key == "cost":
+            if node.bucket == "unknown":
+                return self._translator.t("optimize.group.cost.unknown")
+            return self._translator.t("optimize.group.cost.value").format(
+                value=node.bucket
+            )
+        return self._translator.t(
+            TYPE_LABEL_KEYS.get(node.bucket, "decks.cards.group.other")
+        )
+
+    def _fill_inventory_cards(self, plan: AssemblyPlan, cards: dict[str, int]) -> None:
+        """Flat alphabetical lines, unless a subgroup checkbox is on."""
+        if not cards:
+            self._inventory_list.addItem("—")
+            return
+        keys = self._assembly_group_keys()
+        if not keys:
+            for card_id, qty in sorted(
+                cards.items(),
+                key=lambda item: plan.card_names.get(item[0], item[0]).lower(),
+            ):
+                self._inventory_list.addItem(
+                    self._card_qty_label(plan, card_id, qty)
+                )
+            return
+        nodes = group_card_lines(
+            cards,
+            names=plan.card_names,
+            faces=self._card_faces,
+            keys=keys,
+        )
+        self._append_inventory_nodes(nodes, plan, depth=0)
+
+    def _append_inventory_nodes(
+        self,
+        nodes: tuple[CardBucket | CardLeaf, ...],
+        plan: AssemblyPlan,
+        depth: int,
+    ) -> None:
+        indent = "    " * depth
+        for node in nodes:
+            if isinstance(node, CardLeaf):
+                self._inventory_list.addItem(
+                    indent + self._card_qty_label(plan, node.card_id, node.qty)
+                )
+                continue
+            self._inventory_list.addItem(indent + self._group_bucket_label(node))
+            self._append_inventory_nodes(node.children, plan, depth + 1)
+
+    def _append_solution_cards(
+        self,
+        parent: QTreeWidgetItem,
+        plan: AssemblyPlan,
+        cards: dict[str, int],
+    ) -> None:
+        """Deck → cards, matching the original list, unless a subgroup is on."""
+        if not cards:
+            return
+        keys = self._assembly_group_keys()
+        if not keys:
+            for card_id, qty in sorted(
+                cards.items(),
+                key=lambda item: plan.card_names.get(item[0], item[0]).lower(),
+            ):
+                parent.addChild(
+                    QTreeWidgetItem([self._card_qty_label(plan, card_id, qty)])
+                )
+            return
+        nodes = group_card_lines(
+            cards,
+            names=plan.card_names,
+            faces=self._card_faces,
+            keys=keys,
+        )
+        self._append_card_nodes(parent, plan, nodes)
+
+    def _append_card_nodes(
+        self,
+        parent: QTreeWidget | QTreeWidgetItem,
+        plan: AssemblyPlan,
+        nodes: tuple[CardBucket | CardLeaf, ...],
+    ) -> None:
+        for node in nodes:
+            if isinstance(node, CardLeaf):
+                self._add_tree_row(
+                    parent, self._card_qty_label(plan, node.card_id, node.qty)
+                )
+                continue
+            header = self._add_tree_row(parent, self._group_bucket_label(node))
+            font = QFont(header.font(0))
+            font.setBold(True)
+            header.setFont(0, font)
+            self._append_card_nodes(header, plan, node.children)
+            header.setExpanded(True)
 
     def _section_header(self, deck_name: str) -> str:
         return self._translator.t("optimize.section_for").format(deck=deck_name)
@@ -1353,6 +1538,7 @@ class OptimizerWidget(QWidget):
         self._missing_tree.clear()
         self._summary.setText("")
         self._current_plan = None
+        self._card_faces = {}
         self._set_section_titles(0, 0, 0)
         self._missing_group.setVisible(False)
         self._set_plan_actions_visible(False)
@@ -1506,6 +1692,10 @@ class OptimizerWidget(QWidget):
         if not self._plans:
             self._clear_plan_panels()
             return
+        if self._assembly_group_keys():
+            self._load_card_faces()
+        else:
+            self._card_faces = {}
         if len(self._plans) == 1:
             self._current_plan = self._plans[0]
             self._refresh_single_plan_display(self._plans[0])
@@ -1534,14 +1724,7 @@ class OptimizerWidget(QWidget):
             return
 
         self._inventory_group.setVisible(True)
-        if plan.free_inventory_used:
-            for card_id, qty in sorted(
-                plan.free_inventory_used.items(),
-                key=lambda item: plan.card_names.get(item[0], item[0]).lower(),
-            ):
-                self._inventory_list.addItem(self._card_qty_label(plan, card_id, qty))
-        else:
-            self._inventory_list.addItem("—")
+        self._fill_inventory_cards(plan, plan.free_inventory_used)
 
         if plan.still_missing:
             self._summary.setText(self._translator.t("optimize.no_solutions"))
@@ -1621,16 +1804,7 @@ class OptimizerWidget(QWidget):
                     self._translator.t("optimize.queue.kept")
                 )
                 continue
-            if plan.free_inventory_used:
-                for card_id, qty in sorted(
-                    plan.free_inventory_used.items(),
-                    key=lambda item: plan.card_names.get(item[0], item[0]).lower(),
-                ):
-                    self._inventory_list.addItem(
-                        self._card_qty_label(plan, card_id, qty)
-                    )
-            else:
-                self._inventory_list.addItem("—")
+            self._fill_inventory_cards(plan, plan.free_inventory_used)
 
         show_solutions = viable
         if show_solutions:
@@ -1714,13 +1888,7 @@ class OptimizerWidget(QWidget):
                 parent = QTreeWidgetItem([deck_name])
                 header.addChild(parent)
                 cards = taken.get(deck_id, {})
-                for card_id, qty in sorted(
-                    cards.items(),
-                    key=lambda item: plan.card_names.get(item[0], item[0]).lower(),
-                ):
-                    parent.addChild(
-                        QTreeWidgetItem([self._card_qty_label(plan, card_id, qty)])
-                    )
+                self._append_solution_cards(parent, plan, cards)
                 parent.setExpanded(True)
             header.setExpanded(True)
 
@@ -1849,13 +2017,7 @@ class OptimizerWidget(QWidget):
             parent = QTreeWidgetItem([deck_name])
             self._solution_tree.addTopLevelItem(parent)
             cards = taken.get(deck_id, {})
-            for card_id, qty in sorted(
-                cards.items(),
-                key=lambda item: plan.card_names.get(item[0], item[0]).lower(),
-            ):
-                parent.addChild(
-                    QTreeWidgetItem([self._card_qty_label(plan, card_id, qty)])
-                )
+            self._append_solution_cards(parent, plan, cards)
             parent.setExpanded(True)
 
         if not solution:

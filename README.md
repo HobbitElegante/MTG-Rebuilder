@@ -43,6 +43,7 @@ Prebuilt **Downloads** track **`v1.4.0`** (per-copy finish, language, condition,
 - Armed decks in the plan are kept without locking them in Decks (session-only keep)
 - Equally optimal plans are ordered so the one drawing the most cards from a single donor comes first; every plan stays selectable
 - Confirm / cancel to apply; searchable target picker; clear status when already armed or infeasible
+- Free inventory and decks to dismantle sit side by side. Under the summary, **Group by** Color / Cost / Type. With none checked, both lists stay flat (alphabetical inside each deck). Checking one or more nests the cards in that order: color identity (white through colorless), mana value, then the same type buckets as the deck list
 - Free inventory + unlimited basics count toward coverage; tokens are ignored (not stored on lists)
 - **Viable plans** sub-tab: explore which sets of N decks fit physical stock (names only). Cache per N/ɸ, background calculate, filter by several decks added one at a time as chips (only combinations including every chosen deck; suggestions only offer decks that still appear alongside them in some calculated size, and each size shows its match count, e.g. `4 decks (26)`), collapsible combination groups, commander image grid / inline image view, **Send to assembly plan** (alphabetical queue)
 
@@ -169,7 +170,7 @@ Tip: **Edit list** can grow or shrink the list (add forgotten lands, change quan
 1. Import decks and mark currently assembled ones as **Armed**. Optionally **Lock** (ɸ) decks you never want Optimize to dismantle.
 2. For dismantled decks, register available copies during import or while editing.
 3. Open **Optimize**, search a deck (armed or dismantled), and click **Add to plan**. Repeat to build the set you want armed together — add already-armed decks to keep them without locking in Decks.
-4. With two or more decks, the summary shows whether the **whole set** can be armed at once (N unique donors, or infeasible). Inventory and dismantle panels are grouped per target (`For …` / `Para …`).
+4. With two or more decks, the summary shows whether the **whole set** can be armed at once (N unique donors, or infeasible). Inventory and dismantle panels sit side by side and, for a set, are grouped per target (`For …` / `Para …`). **Group by** Color, Cost, or Type subgroups those cards; leave the boxes unchecked for the flat list.
 5. **Confirm plan** applies every viable step in order; **Cancel** clears the set.
 6. If a step has multiple optimal dismantle sets, choose one from its dropdown before confirming.
 
@@ -195,7 +196,7 @@ src/mtg_rebuilder/
   models/         # SQLAlchemy models (ActivityEvent, Card.commander_legality/image_uri_back, …)
   repositories/   # Thin data-access layer (Card, Copy, Deck, Activity, Settings)
   services/       # Business logic / orchestration (uses repositories for SQL)
-  ui/             # PySide6 desktop UI (+ deck_list_display, inventory_display, inventory_image_layout, card_preview, inventory_image_grid, …)
+  ui/             # PySide6 desktop UI (+ deck_list_display, assembly_grouping, inventory_display, inventory_image_layout, card_preview, inventory_image_grid, …)
 tests/
   fixtures/       # Sample exports (kellan, arena, archidekt, mtgo .dek)
 scripts/          # build_linux.sh, build_windows.ps1, install_linux_desktop.sh, make_windows_icon.py
