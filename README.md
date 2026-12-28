@@ -6,7 +6,7 @@ Desktop application to manage a physical Magic: The Gathering Commander collecti
 
 **MTG-Rebuilder** (repo / package / binaries). The window title remains *MTG Commander Collection Manager*.
 
-Prebuilt **Downloads** track **`v1.4.0`** (per-copy finish, language, condition, and a visual print picker; the side preview and the Inventory image grid show that printing).
+Prebuilt **Downloads** track **`v1.5.0`** (assembly plan in two columns, optional grouping by color / cost / type, and multi-deck plans that keep a card under the deck that held it).
 
 ### Collection
 
@@ -44,6 +44,7 @@ Prebuilt **Downloads** track **`v1.4.0`** (per-copy finish, language, condition,
 - Equally optimal plans are ordered so the one drawing the most cards from a single donor comes first; every plan stays selectable
 - Confirm / cancel to apply; searchable target picker; clear status when already armed or infeasible
 - Free inventory and decks to dismantle sit side by side. Under the summary, **Group by** Color / Cost / Type. With none checked, both lists stay flat (alphabetical inside each deck). Checking one or more nests the cards in that order: color identity (white through colorless), mana value, then the same type buckets as the deck list
+- For a set of decks, **Cards covered by free inventory** lists only copies that were free before the first step. A copy an earlier step released from a dismantled deck stays under that deck in **Decks to dismantle**
 - Free inventory + unlimited basics count toward coverage; tokens are ignored (not stored on lists)
 - **Viable plans** sub-tab: explore which sets of N decks fit physical stock (names only). Cache per N/ɸ, background calculate, filter by several decks added one at a time as chips (only combinations including every chosen deck; suggestions only offer decks that still appear alongside them in some calculated size, and each size shows its match count, e.g. `4 decks (26)`), collapsible combination groups, commander image grid / inline image view, **Send to assembly plan** (alphabetical queue)
 
@@ -111,7 +112,7 @@ In development, the SQLite database is created at `data/mtg_rebuilder.db` (gitig
 uv run pytest
 ```
 
-399 tests passing locally (includes path-migration cases after rename). Widget tests (image grid, filter dialog, chip bar, mana icons) need Qt: they run locally (`QT_QPA_PLATFORM=offscreen`) and skip automatically on the headless CI runner.
+448 tests passing locally (includes path-migration cases after rename). Widget tests (image grid, filter dialog, chip bar, mana icons) need Qt: they run locally (`QT_QPA_PLATFORM=offscreen`) and skip automatically on the headless CI runner.
 
 ## First-time setup
 
@@ -170,7 +171,7 @@ Tip: **Edit list** can grow or shrink the list (add forgotten lands, change quan
 1. Import decks and mark currently assembled ones as **Armed**. Optionally **Lock** (ɸ) decks you never want Optimize to dismantle.
 2. For dismantled decks, register available copies during import or while editing.
 3. Open **Optimize**, search a deck (armed or dismantled), and click **Add to plan**. Repeat to build the set you want armed together — add already-armed decks to keep them without locking in Decks.
-4. With two or more decks, the summary shows whether the **whole set** can be armed at once (N unique donors, or infeasible). Inventory and dismantle panels sit side by side and, for a set, are grouped per target (`For …` / `Para …`). **Group by** Color, Cost, or Type subgroups those cards; leave the boxes unchecked for the flat list.
+4. With two or more decks, the summary shows whether the **whole set** can be armed at once (N unique donors, or infeasible). Inventory and dismantle panels sit side by side and, for a set, are grouped per target (`For …` / `Para …`). Free inventory lists only copies that were free before the first step; a card an earlier step released from a dismantled deck stays under that deck. **Group by** Color, Cost, or Type subgroups those cards; leave the boxes unchecked for the flat list.
 5. **Confirm plan** applies every viable step in order; **Cancel** clears the set.
 6. If a step has multiple optimal dismantle sets, choose one from its dropdown before confirming.
 
@@ -206,14 +207,14 @@ alembic.ini       # Dev CLI for new revisions (`alembic -c alembic.ini …`)
 
 **Changing the schema:** add a revision with `alembic -c alembic.ini revision --autogenerate -m "…"`, review it under `database/alembic/versions/`, then launch the app (migrations run on startup).
 
-## Latest (v1.4.0)
+## Latest (v1.5.0)
 
-**v1.4.0** lets you record the physical printing of each copy and shows that art in Inventory.
+**v1.5.0** rearranges the assembly plan and keeps multi-deck card sources honest.
 
-- **Edit copies:** finish, language, and condition stay as menus (language codes in capitals). **Print** opens a grid of every art, in the spirit of Scryfall's “View all prints”. Choosing a picture records the set and the collector number with it. The same grid is offered after Optimize for copies that still have no set
-- **Preview and image grid** follow that printing. If several copies of the card name different printings, the one you updated last is the picture. The usual card image remains when no copy has a printing
-- **Deck list update:** when the pasted list names a set, number, or foil that your copies do not already record, the app asks how many of those are new physical copies (the default is none, so inventory is not filled in by surprise)
-- **Also in this tag, since v1.3.0:** Viable plans can be filtered by several decks at once; startup no longer measures the whole image cache; lookup indexes on copies, deck lists, and assignments
+- **Two columns:** cards covered by free inventory sit beside decks to dismantle
+- **Group by** Color / Cost / Type under the summary. With none checked, both lists stay flat. Checking one or more nests the cards in that order
+- **Armed set:** free inventory lists only copies that were free at the start. A copy an earlier step released from a dismantled deck stays under that deck, so a later target still shows where to pull it from
+- **v1.4.0:** record each copy's printing (finish, language, condition, visual print picker); Inventory preview and image grid show that art
 - **v1.3.0:** Scryfall search in Inventory (online, full syntax); card stock above the selected card in Decks; import fix when the same card appears on two lines
 - **v1.2.1:** Inventory Mana column; full mana-symbol set (hybrid / Phyrexian / snow / 0–20); Windows `.exe` file icon; Viable plans *Largest number* ~60 s → ~0.1 s
 - **v1.2.0:** Inventory filter chips + counter; color identity modes (at most / exactly / at least) and colorless-only; CMC guards; picker feedback; Scryfall mana symbols; Qt window icon

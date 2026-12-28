@@ -8,6 +8,7 @@ from mtg_rebuilder.models.enums import DeckCardRole, DeckStatus
 from mtg_rebuilder.services.optimization_service import (
     OptimizationService,
     allocate_solution_cards,
+    attribute_sequence_card_sources,
     sort_solutions_by_concentration,
 )
 
@@ -455,6 +456,12 @@ def test_plan_assembly_sequence_simulates_prior_steps(session: Session) -> None:
     assert plans[0].result.minimum_decks_to_dismantle == 1
     assert not plans[1].still_missing
     assert plans[1].result.minimum_decks_to_dismantle == 0
+    assert plans[1].free_inventory_used == {"b": 1}
+
+    sources = attribute_sequence_card_sources(plans, initial_free={})
+    donor_id = str(donor.id)
+    assert sources[t2.id].free_used == {}
+    assert sources[t2.id].from_prior_decks == {donor_id: {"b": 1}}
 
 
 def test_armed_deck_in_sequence_is_not_a_donor(session: Session) -> None:

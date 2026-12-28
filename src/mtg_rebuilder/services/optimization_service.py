@@ -131,6 +131,19 @@ class ViablePlansResult:
 
 
 @dataclass(frozen=True)
+class SequenceCardSources:
+    """Where a sequence step's cards come from, relative to the starting collection.
+
+    ``free_used`` is only copies that were unassigned before the first step.
+    ``from_prior_decks`` is copies a later step uses after an earlier step
+    dismantled the deck that held them. Those copies are not free inventory.
+    """
+
+    free_used: dict[str, int]
+    from_prior_decks: dict[str, dict[str, int]]
+
+
+@dataclass(frozen=True)
 class AssemblyPlan:
     target_deck_id: int
     target_deck_name: str
@@ -214,6 +227,60 @@ def simulate_apply_plan(
             free.pop(card_id, None)
     visible[target_deck_id] = dict(requirements)
     return free, donors, visible
+
+
+def attribute_sequence_card_sources(
+    plans: list[AssemblyPlan],
+    initial_free: dict[str, int],
+    chosen_solutions: dict[int, frozenset[str]] | None = None,
+) -> dict[int, SequenceCardSources]:
+    """Split each step's free-inventory use into starting frees and earlier donors.
+
+    Dismantling returns every copy from that deck. A later step may use a copy
+    the earlier target did not need. That copy was not free when the plan
+    started, so it stays attributed to the deck that held it.
+    """
+    chosen = chosen_solutions or {}
+    remaining_free = {card_id: qty for card_id, qty in initial_free.items() if qty > 0}
+    released: dict[str, list[list]] = {}
+    sources: dict[int, SequenceCardSources] = {}
+    for plan in plans:
+        free_used: dict[str, int] = {}
+        from_prior: dict[str, dict[str, int]] = {}
+        if plan.already_armed or plan.still_missing or not plan.result.solutions:
+            sources[plan.target_deck_id] = SequenceCardSources(free_used, from_prior)
+            continue
+        for card_id, qty in plan.free_inventory_used.items():
+            take_free = min(qty, remaining_free.get(card_id, 0))
+            if take_free:
+                free_used[card_id] = take_free
+                remaining_free[card_id] = remaining_free.get(card_id, 0) - take_free
+            rest = qty - take_free
+            pile = released.get(card_id, [])
+            while rest > 0 and pile:
+                deck_id, available = pile[0]
+                take = min(rest, available)
+                bucket = from_prior.setdefault(deck_id, {})
+                bucket[card_id] = bucket.get(card_id, 0) + take
+                rest -= take
+                if take == available:
+                    pile.pop(0)
+                else:
+                    pile[0][1] = available - take
+            if rest:
+                # Basics and any copy with no earlier holder stay listed as free.
+                free_used[card_id] = free_used.get(card_id, 0) + rest
+        solution = chosen.get(plan.target_deck_id, plan.result.solutions[0])
+        taken = plan.cards_taken_from_solution(solution)
+        for deck_id in solution:
+            supply = plan.deck_supplies.get(deck_id, {})
+            got = taken.get(deck_id, {})
+            for card_id, qty in supply.items():
+                unused = qty - got.get(card_id, 0)
+                if unused > 0:
+                    released.setdefault(card_id, []).append([deck_id, unused])
+        sources[plan.target_deck_id] = SequenceCardSources(free_used, from_prior)
+    return sources
 
 
 def sequence_is_viable(plans: list[AssemblyPlan]) -> bool:

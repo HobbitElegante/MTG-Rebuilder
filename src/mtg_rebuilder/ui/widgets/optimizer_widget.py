@@ -34,6 +34,7 @@ from mtg_rebuilder.services.optimization_service import (
     MovedCopy,
     ViablePlan,
     ViablePlansResult,
+    attribute_sequence_card_sources,
     sequence_is_viable,
     unique_donors_for_sequence,
 )
@@ -1241,14 +1242,20 @@ class OptimizerWidget(QWidget):
                 decks = plan.result.minimum_decks_to_dismantle
             self._set_section_titles(inventory_cards, decks, missing_cards)
             return
-        inventory_cards = sum(
-            sum(plan.free_inventory_used.values()) for plan in self._plans
-        )
+        sources = self._sequence_card_sources()
+        inventory_cards = sum(sum(item.free_used.values()) for item in sources.values())
         missing_cards = sum(sum(plan.still_missing.values()) for plan in self._plans)
         decks = 0
         if sequence_is_viable(self._plans):
             decks = len(unique_donors_for_sequence(self._plans, self._chosen_solutions))
         self._set_section_titles(inventory_cards, decks, missing_cards)
+
+    def _sequence_card_sources(self):
+        with get_session() as session:
+            initial_free = InventoryService(session).free_counts()
+        return attribute_sequence_card_sources(
+            self._plans, initial_free, self._chosen_solutions
+        )
 
     def _card_qty_label(self, plan: AssemblyPlan, card_id: str, qty: int) -> str:
         name = plan.card_names.get(card_id, card_id)
@@ -1797,6 +1804,7 @@ class OptimizerWidget(QWidget):
             self._summary.setText(self._translator.t("optimize.no_solutions_set"))
 
         self._inventory_group.setVisible(True)
+        sources = self._sequence_card_sources()
         for plan in self._plans:
             self._inventory_list.addItem(self._section_header(plan.target_deck_name))
             if plan.already_armed:
@@ -1804,7 +1812,13 @@ class OptimizerWidget(QWidget):
                     self._translator.t("optimize.queue.kept")
                 )
                 continue
-            self._fill_inventory_cards(plan, plan.free_inventory_used)
+            step_sources = sources.get(plan.target_deck_id)
+            free_used = (
+                step_sources.free_used
+                if step_sources is not None
+                else plan.free_inventory_used
+            )
+            self._fill_inventory_cards(plan, free_used)
 
         show_solutions = viable
         if show_solutions:
@@ -1863,6 +1877,10 @@ class OptimizerWidget(QWidget):
                 self._step_combos_layout.addWidget(row)
                 self._step_solution_combos[deck_id] = combo
 
+        sources = self._sequence_card_sources()
+        deck_names: dict[str, str] = {}
+        for plan in self._plans:
+            deck_names.update(plan.deck_names)
         for plan in self._plans:
             header = QTreeWidgetItem([self._section_header(plan.target_deck_name)])
             self._solution_tree.addTopLevelItem(header)
@@ -1876,18 +1894,23 @@ class OptimizerWidget(QWidget):
                 plan.target_deck_id, plan.result.solutions[0]
             )
             taken = plan.cards_taken_from_solution(solution)
-            if not solution:
+            step_sources = sources.get(plan.target_deck_id)
+            prior = step_sources.from_prior_decks if step_sources is not None else {}
+            deck_ids = set(solution) | set(prior)
+            if not deck_ids:
                 header.addChild(QTreeWidgetItem(["—"]))
                 header.setExpanded(True)
                 continue
             for deck_id in sorted(
-                solution,
-                key=lambda item: plan.deck_names.get(item, item).lower(),
+                deck_ids,
+                key=lambda item: deck_names.get(item, item).lower(),
             ):
-                deck_name = plan.deck_names.get(deck_id, deck_id)
+                deck_name = deck_names.get(deck_id, deck_id)
                 parent = QTreeWidgetItem([deck_name])
                 header.addChild(parent)
-                cards = taken.get(deck_id, {})
+                cards = dict(taken.get(deck_id, {}))
+                for card_id, qty in prior.get(deck_id, {}).items():
+                    cards[card_id] = cards.get(card_id, 0) + qty
                 self._append_solution_cards(parent, plan, cards)
                 parent.setExpanded(True)
             header.setExpanded(True)
